@@ -4,9 +4,15 @@ import os
 import time
 import numpy as np
 import pandas as pd
+import requests
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 import streamlit as st
+
+# ==========================================
+# ০. GOOGLE APPS SCRIPT WEB APP URL (এখানে আপনার লিংক বসান)
+# ==========================================
+GOOGLE_SCRIPT_URL = ""  # উদাহরণ: "https://script.google.com/macros/s/AKfycbwHYYGj1-qkUYjDunPi7r38H7cHbFS-vkGxpQYqIfx6q-Cai1PELkO4TeBD_mUDBRum6Q/exec"
 
 # ==========================================
 # ১. পেজ কনফিগারেশন ও সেশন স্টেট ইনিশিয়ালাইজেশন
@@ -18,7 +24,7 @@ st.set_page_config(
 )
 
 default_states = {
-    "stage": "consent",  # consent -> pretest -> search -> posttest -> complete
+    "stage": "consent",
     "participant_id": "",
     "group": "Group B (Experimental - Personalized IR)",
     "user_profile": {},
@@ -29,6 +35,7 @@ default_states = {
     "doc_open_times": {},
     "active_doc_id": None,
     "active_doc_start": None,
+    "admin_authenticated": False,
 }
 
 for key, val in default_states.items():
@@ -37,7 +44,52 @@ for key, val in default_states.items():
 
 
 # ==========================================
-# ২. সরাসরি documents.csv ডেটাসেট লোড করা
+# ২. GOOGLE SHEET ও LOCAL CSV-তে ডেটা পাঠানোর ফাংশন
+# ==========================================
+def save_record_permanently(record_dict, sheet_name, local_csv_filename):
+  # ক. লোকাল CSV ব্যাকআপ সেভ
+  df_new = pd.DataFrame([record_dict])
+  if os.path.exists(local_csv_filename):
+    df_new.to_csv(
+        local_csv_filename,
+        mode="a",
+        header=False,
+        index=False,
+        encoding="utf-8-sig",
+    )
+  else:
+    df_new.to_csv(
+        local_csv_filename,
+        mode="w",
+        header=True,
+        index=False,
+        encoding="utf-8-sig",
+    )
+
+  # খ. Google Sheet-এ পাঠানো (Permanent Cloud Storage)
+  if GOOGLE_SCRIPT_URL.strip():
+    payload = {
+        "sheet_name": sheet_name,
+        "headers": list(record_dict.keys()),
+        "row_data": [str(v) for v in record_dict.values()],
+    }
+    try:
+      resp = requests.post(GOOGLE_SCRIPT_URL.strip(), json=payload, timeout=15)
+      if resp.status_code == 200:
+        return True, "Google Sheet-এ স্থায়ীভাবে সংরক্ষিত হয়েছে!"
+      else:
+        return False, f"Google Sheet HTTP ত্রুটি: {resp.status_code}"
+    except Exception as e:
+      return False, f"Google Sheet সংযোগ ত্রুটি: {e}"
+  else:
+    return (
+        False,
+        "GOOGLE_SCRIPT_URL ফাঁকা থাকায় শুধুমাত্র লোকাল CSV-তে সেভ হয়েছে।",
+    )
+
+
+# ==========================================
+# ৩. সরাসরি documents.csv ডেটাসেট লোড করা
 # ==========================================
 @st.cache_data
 def load_corpus():
@@ -57,7 +109,7 @@ df_docs = load_corpus()
 
 
 # ==========================================
-# ৩. LAYER 2: RETRIEVAL & RE-RANKING ENGINE
+# ৪. LAYER 2: RETRIEVAL & RE-RANKING ENGINE
 # ==========================================
 def retrieve_documents(query, df, is_personalized, user_profile):
   if not query.strip():
@@ -133,7 +185,7 @@ def retrieve_documents(query, df, is_personalized, user_profile):
 
 
 # ==========================================
-# ৪. সাইডবার: রিসার্চ কন্ট্রোল ও এডমিন ডেটা ডাউনলোড
+# ৫. সাইডবার: রিসার্চ কন্ট্রোল ও এডমিন প্যানেল
 # ==========================================
 with st.sidebar:
   st.title("🔬 SmartLib PhD Control")
@@ -143,9 +195,17 @@ with st.sidebar:
   )
   st.divider()
 
+  # Google Sheet সংযোগ স্ট্যাটাস
+  if GOOGLE_SCRIPT_URL.strip():
+    st.success("☁️ Google Sheet Cloud Sync: **Active**")
+  else:
+    st.warning("☁️ Google Sheet URL: **Not Set**")
+
   if st.session_state.participant_id:
-    st.success(f"**Participant:** {st.session_state.participant_id}")
-    st.info(f"**Assigned Group:** {st.session_state.group}")
+    st.info(
+        f"**Participant:** {st.session_state.participant_id}\n\n"
+        f"**Group:** {st.session_state.group}"
+    )
     if st.session_state.user_profile:
       st.write(f"**Knowledge Level:** {st.session_state.knowledge_level}")
       st.write(
@@ -158,59 +218,63 @@ with st.sidebar:
       )
 
   st.divider()
-  # গবেষকের জন্য লগ ডাউনলোড সেকশন (Admin Panel)
-  with st.expander("🔐 Researcher / Admin Panel"):
-    admin_pass = st.text_input("Admin Password", type="password")
-    if admin_pass == "phd2026":
+  # গবেষকের জন্য Admin Panel
+  with st.expander(
+      "🔐 Researcher / Admin Panel",
+      expanded=st.session_state.admin_authenticated,
+  ):
+    if not st.session_state.admin_authenticated:
+      admin_pass = st.text_input(
+          "Admin Password", type="password", key="admin_pwd_input"
+      )
+      if st.button("🔓 Unlock Admin Panel", use_container_width=True):
+        if admin_pass.strip() == "phd2026":
+          st.session_state.admin_authenticated = True
+          st.rerun()
+        else:
+          st.error("❌ ভুল পাসওয়ার্ড! সঠিক পাসওয়ার্ড: phd2026")
+    else:
+      st.success("✅ Admin Mode Active")
       st.write(f"Loaded Corpus: **{len(df_docs)} documents**")
 
-      # ১. মূল পরীক্ষার লগ ডাউনলোড
-      if os.path.exists("experiment_logs.csv"):
-        with open("experiment_logs.csv", "rb") as f:
-          st.download_button(
-              label="📥 Download Main Experiment Logs (CSV)",
-              data=f,
-              file_name="SmartLib_Main_Experiment_Logs.csv",
-              mime="text/csv",
-          )
-      else:
-        st.caption("এখনো মূল পরীক্ষার কোনো ডেটা সেভ হয়নি।")
+      has_main = os.path.exists("experiment_logs.csv")
+      has_ret = os.path.exists("retention_logs.csv")
 
-      # ২. ২৪ ঘণ্টা পরের Retention Test লগ ডাউনলোড
-      if os.path.exists("retention_logs.csv"):
-        with open("retention_logs.csv", "rb") as f:
-          st.download_button(
-              label="📥 Download 24h Retention Logs (CSV)",
-              data=f,
-              file_name="SmartLib_24h_Retention_Logs.csv",
-              mime="text/csv",
-          )
-      else:
-        st.caption("এখনো Retention Test-এর কোনো ডেটা সেভ হয়নি।")
-
-      # ৩. মার্জড ডেটাসেট ডাউনলোড (Participant ID অনুযায়ী একত্রিত)
-      if os.path.exists("experiment_logs.csv") and os.path.exists(
-          "retention_logs.csv"
-      ):
+      if has_main:
         df_main = pd.read_csv("experiment_logs.csv")
-        df_ret = pd.read_csv("retention_logs.csv")
-        df_merged = pd.merge(
-            df_main,
-            df_ret,
-            on="participant_id",
-            how="left",
-            suffixes=("", "_retention"),
-        )
+        st.write(f"Session Main Logs: **{len(df_main)} rows**")
         st.download_button(
-            label="📊 Download Merged Dataset (Main + Retention)",
-            data=df_merged.to_csv(index=False, encoding="utf-8-sig"),
-            file_name="SmartLib_Complete_Merged_Data.csv",
+            label="📥 Download Main Logs (CSV)",
+            data=df_main.to_csv(index=False, encoding="utf-8-sig"),
+            file_name="SmartLib_Main_Experiment_Logs.csv",
             mime="text/csv",
+            use_container_width=True,
         )
+
+      if has_ret:
+        df_ret = pd.read_csv("retention_logs.csv")
+        st.write(f"Session Retention Logs: **{len(df_ret)} rows**")
+        st.download_button(
+            label="📥 Download Retention Logs (CSV)",
+            data=df_ret.to_csv(index=False, encoding="utf-8-sig"),
+            file_name="SmartLib_24h_Retention_Logs.csv",
+            mime="text/csv",
+            use_container_width=True,
+        )
+
+      if not has_main and not has_ret:
+        st.caption(
+            "বর্তমান সেশনে লোকাল CSV নেই (সব ডেটা সরাসরি আপনার Google Sheet-এ"
+            " জমা হচ্ছে)।"
+        )
+
+      if st.button("🔒 Lock Admin Panel", use_container_width=True):
+        st.session_state.admin_authenticated = False
+        st.rerun()
 
 
 # ==========================================
-# ৫. প্রধান নেভিগেশন ট্যাব (Main Experiment vs 24-Hour Retention Test)
+# ৬. প্রধান নেভিগেশন ট্যাব (Phase 1 vs Phase 2)
 # ==========================================
 main_tab, retention_tab = st.tabs([
     "🧪 Phase 1: Main Experiment (Pre-Test, Search & Post-Test)",
@@ -222,7 +286,6 @@ main_tab, retention_tab = st.tabs([
 # TAB 1: PHASE 1 - MAIN EXPERIMENT
 # ==============================================================================
 with main_tab:
-  # --- ধাপ ১: সম্মতিপত্র ও গ্রুপ বিভাজন ---
   if st.session_state.stage == "consent":
     st.header("ধাপ ১: গবেষণা পরিচিতি ও সম্মতিপত্র (Informed Consent)")
     st.markdown("""
@@ -261,7 +324,6 @@ with main_tab:
         st.session_state.stage = "pretest"
         st.rerun()
 
-  # --- ধাপ ২: ইউজার প্রোফাইলিং ও প্রি-টেস্ট ---
   elif st.session_state.stage == "pretest":
     st.header("ধাপ ২: ইউজার প্রোফাইলিং ও পূর্ববর্তী জ্ঞান যাচাই (Pre-Test)")
     st.caption(
@@ -416,7 +478,6 @@ with main_tab:
           st.session_state.stage = "search"
           st.rerun()
 
-  # --- ধাপ ৩: তথ্য অনুসন্ধান ও আত্তীকরণ ---
   elif st.session_state.stage == "search":
     is_personalized = "Group B" in st.session_state.group
 
@@ -543,12 +604,9 @@ with main_tab:
               f" {doc['source_db']}"
           )
 
-          # GROUP A (Control): শুধুমাত্র প্রথাগত অ্যাবস্ট্রাক্ট
           if not is_personalized:
             st.markdown("#### Abstract")
             st.write(doc["abstract_en"])
-
-          # GROUP B (Experimental): Assimilation Support Layer
           else:
             lang_pref = st.session_state.user_profile.get("lang_pref", "")
             if "Bengali" in lang_pref and doc["title_bn"]:
@@ -600,7 +658,6 @@ with main_tab:
             " (Read Document)'** বাটনে ক্লিক করুন।"
         )
 
-  # --- ধাপ ৪: পোস্ট-টেস্ট ও তথ্য আত্তীকরণ পরিমাপ ---
   elif st.session_state.stage == "posttest":
     st.header(
         "ধাপ ৪: তথ্য আত্তীকরণ মূল্যায়ন (Post-Test & Assimilation Measurement)"
@@ -746,35 +803,28 @@ with main_tab:
               "qualitative_feedback": open_feedback,
           }
 
-          log_df = pd.DataFrame([record])
-          if os.path.exists("experiment_logs.csv"):
-            log_df.to_csv(
-                "experiment_logs.csv",
-                mode="a",
-                header=False,
-                index=False,
-                encoding="utf-8-sig",
-            )
-          else:
-            log_df.to_csv(
-                "experiment_logs.csv",
-                mode="w",
-                header=True,
-                index=False,
-                encoding="utf-8-sig",
+          with st.spinner("আপনার ডেটা সংরক্ষণ করা হচ্ছে..."):
+            gs_ok, gs_msg = save_record_permanently(
+                record, "Main_Experiment", "experiment_logs.csv"
             )
 
           st.session_state.last_record = record
+          st.session_state.gs_status = (gs_ok, gs_msg)
           st.session_state.stage = "complete"
           st.rerun()
 
-  # --- ধাপ ৫: সমাপ্তি ---
   elif st.session_state.stage == "complete":
     st.balloons()
     st.success(
-        "🎉 অভিনন্দন! প্রথম ধাপের (Phase 1) অংশগ্রহণ সফলভাবে সম্পন্ন হয়েছে এবং"
-        " ডেটা সংরক্ষিত হয়েছে।"
+        "🎉 অভিনন্দন! প্রথম ধাপের (Phase 1) অংশগ্রহণ সফলভাবে সম্পন্ন হয়েছে।"
     )
+
+    gs_ok, gs_msg = st.session_state.get("gs_status", (False, ""))
+    if gs_ok:
+      st.info(f"☁️ {gs_msg}")
+    else:
+      st.warning(f"⚠️ {gs_msg}")
+
     st.warning(
         "⏰ **গুরুত্বপূর্ণ নির্দেশনা:** আগামীকাল (২৪ ঘণ্টা পর) পুনরায় এই লিংকে"
         " এসে উপরের **'⏳ Phase 2: 24-Hour Retention Test'** ট্যাবে ক্লিক করে"
@@ -797,12 +847,13 @@ with main_tab:
 
     if st.button("🔄 পরবর্তী অংশগ্রহণকারীর জন্য নতুন সেশন শুরু করুন"):
       for key in default_states:
-        st.session_state[key] = default_states[key]
+        if key != "admin_authenticated":
+          st.session_state[key] = default_states[key]
       st.rerun()
 
 
 # ==============================================================================
-# TAB 2: PHASE 2 - 24-HOUR RETENTION TEST (মনে রাখার ক্ষমতা যাচাই)
+# TAB 2: PHASE 2 - 24-HOUR RETENTION TEST
 # ==============================================================================
 with retention_tab:
   st.header("⏳ ২৪ ঘণ্টা পরের স্মৃতি ও তথ্য ধারণ পরীক্ষা (24-Hour Retention Test)")
@@ -931,22 +982,9 @@ with retention_tab:
             "free_recall_response": r_recall_text.strip(),
         }
 
-        ret_df = pd.DataFrame([ret_record])
-        if os.path.exists("retention_logs.csv"):
-          ret_df.to_csv(
-              "retention_logs.csv",
-              mode="a",
-              header=False,
-              index=False,
-              encoding="utf-8-sig",
-          )
-        else:
-          ret_df.to_csv(
-              "retention_logs.csv",
-              mode="w",
-              header=True,
-              index=False,
-              encoding="utf-8-sig",
+        with st.spinner("Retention Test ডেটা Google Sheet-এ সেভ হচ্ছে..."):
+          gs_ok, gs_msg = save_record_permanently(
+              ret_record, "Retention_Test", "retention_logs.csv"
           )
 
         st.balloons()
@@ -954,3 +992,5 @@ with retention_tab:
             f"🎉 ধন্যবাদ {r_pid.strip()}! আপনার ২৪ ঘণ্টা পরের Retention Test"
             f" সফলভাবে জমা হয়েছে। আপনার স্কোর: **{r_score} / 4**"
         )
+        if gs_ok:
+          st.info(f"☁️ {gs_msg}")
