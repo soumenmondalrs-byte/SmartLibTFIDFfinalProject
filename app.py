@@ -12,7 +12,7 @@ import streamlit as st
 # ==========================================
 # ০. GOOGLE APPS SCRIPT WEB APP URL (এখানে আপনার লিংক বসান)
 # ==========================================
-GOOGLE_SCRIPT_URL = ""  # উদাহরণ: "https://script.google.com/macros/s/AKfycbwHYYGj1-qkUYjDunPi7r38H7cHbFS-vkGxpQYqIfx6q-Cai1PELkO4TeBD_mUDBRum6Q/exec"
+GOOGLE_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbwHYYGj1-qkUYjDunPi7r38H7cHbFS-vkGxpQYqIfx6q-Cai1PELkO4TeBD_mUDBRum6Q/exec"  # উদাহরণ: "https://script.google.com/macros/s/AKfycbwHYYGj1-qkUYjDunPi7r38H7cHbFS-vkGxpQYqIfx6q-Cai1PELkO4TeBD_mUDBRum6Q/exec"
 
 # ==========================================
 # ১. পেজ কনফিগারেশন ও সেশন স্টেট ইনিশিয়ালাইজেশন
